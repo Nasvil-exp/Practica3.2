@@ -1,0 +1,91 @@
+name: practica32
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Configura MYSQL_ROOT_PASSWORD en .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Configura MYSQL_DATABASE en .env}
+      MYSQL_USER: ${MYSQL_USER:?Configura MYSQL_USER en .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Configura MYSQL_PASSWORD en .env}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - backend-network
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" -D \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+
+  wordpress:
+    image: bitnami/wordpress:latest
+    restart: unless-stopped
+    environment:
+      WORDPRESS_DATABASE_HOST: mysql
+      WORDPRESS_DATABASE_PORT_NUMBER: "3306"
+      WORDPRESS_DATABASE_NAME: ${MYSQL_DATABASE:?Configura MYSQL_DATABASE en .env}
+      WORDPRESS_DATABASE_USER: ${MYSQL_USER:?Configura MYSQL_USER en .env}
+      WORDPRESS_DATABASE_PASSWORD: ${MYSQL_PASSWORD:?Configura MYSQL_PASSWORD en .env}
+      WORDPRESS_BLOG_NAME: ${WORDPRESS_BLOG_NAME:?Configura WORDPRESS_BLOG_NAME en .env}
+      WORDPRESS_USERNAME: ${WORDPRESS_USERNAME:?Configura WORDPRESS_USERNAME en .env}
+      WORDPRESS_PASSWORD: ${WORDPRESS_PASSWORD:?Configura WORDPRESS_PASSWORD en .env}
+      WORDPRESS_EMAIL: ${WORDPRESS_EMAIL:?Configura WORDPRESS_EMAIL en .env}
+      WORDPRESS_ENABLE_REVERSE_PROXY: "yes"
+      WORDPRESS_HOSTNAME: ${WORDPRESS_HOSTNAME-${DOMAIN}}
+      WORDPRESS_ENABLE_HTTPS: ${WORDPRESS_ENABLE_HTTPS:-yes}
+    ports:
+      # Acceso de comprobación desde la instancia o por un túnel SSH.
+      - "127.0.0.1:18082:8080"
+    volumes:
+      - wordpress_data:/bitnami/wordpress
+    networks:
+      - frontend-network
+      - backend-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin:latest
+    restart: unless-stopped
+    environment:
+      PMA_HOST: mysql
+    ports:
+      - "127.0.0.1:8082:80"
+    networks:
+      - frontend-network
+      - backend-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  https-portal:
+    image: steveltn/https-portal:1
+    restart: unless-stopped
+    environment:
+      DOMAINS: "${DOMAIN:?Configura DOMAIN en .env} -> http://wordpress:8080"
+      STAGE: ${HTTPS_STAGE:-production}
+    ports:
+      # Apache conserva 80 y 443 para atender las prácticas en la misma EC2.
+      - "127.0.0.1:18083:80"
+      - "127.0.0.1:18444:443"
+    volumes:
+      - https_portal_data:/var/lib/https-portal
+      - /var/www/wordpress32-acme/.well-known/acme-challenge:/var/www/default/challenges
+    networks:
+      - frontend-network
+    depends_on:
+      - wordpress
+
+volumes:
+  mysql_data:
+  wordpress_data:
+  https_portal_data:
+
+networks:
+  frontend-network:
+  backend-network:
+    internal: true
