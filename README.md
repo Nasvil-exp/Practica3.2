@@ -1,89 +1,117 @@
-# Práctica 3.2 — WordPress con Docker y Docker Compose
+# Práctica 3.2 · WordPress con Docker Compose
 
-- **Repositorio de entrega** — [Nasvil-exp/Practica3.2](https://github.com/Nasvil-exp/Practica3.2)
-- **WordPress publicado** — [Práctica 3.2 · WordPress](https://wordpress32.34-206-165-128.nip.io/)
-- **Enunciado** — [Despliegue de WordPress con Docker y Docker Compose](https://josejuansanchez.org/iaw/practica-wordpress-docker/index.html)
+Monté WordPress y phpMyAdmin con Docker Compose. Probé los dos por HTTP y luego publiqué WordPress por HTTPS en la misma EC2 que usé en las otras prácticas. [Enunciado de la práctica](https://josejuansanchez.org/iaw/practica-wordpress-docker/index.html)
 
-En esta práctica he montado un WordPress con Docker Compose y lo he publicado por HTTPS con Let’s Encrypt. Hice las comprobaciones en la terminal integrada de Visual Studio Code y recorté las capturas al área de la terminal. Para el arranque por HTTP y la emisión de pruebas guardé la salida en dos registros, que después abrí en esa terminal.
+## 1. Preparar la instancia y Compose
 
-## 1. Instancia EC2 y Docker
+En el grupo de seguridad de AWS dejé SSH (22) accesible desde mi IP y HTTP (80) y HTTPS (443) para el sitio. Para entrar desde mi equipo cambié la ruta de la clave y la IP por las de mi instancia.
 
-Usé la misma instancia EC2 que tenía de las prácticas anteriores. Es una `t3.large` con un disco de 30 GB, por encima del tamaño recomendado en el enunciado. Consulté los metadatos de AWS para comprobar la IP pública, `34.206.165.128`. Docker ya estaba instalado, así que comprobé las versiones de Docker y Compose antes de empezar.
+~~~bash
+ssh -i ~/.ssh/CLAVE.pem ubuntu@IP_PUBLICA
+~~~
 
-También consulté con `dig` el dominio `wordpress32.34-206-165-128.nip.io` y comprobé que apuntaba a la IP de mi instancia.
+Reutilicé Docker y Docker Compose. En otra instancia Ubuntu puedo instalarlos con el mismo script y volver a entrar por SSH para aplicar el grupo `docker`.
 
-![IP pública de EC2, disco, versiones de Docker y resolución DNS](capturas/01-ec2-docker.png)
+~~~bash
+wget -O ~/install_docker.sh https://gist.githubusercontent.com/josejuansanchez/0c7f9f6e9b8ac8b3681ec75aadacbee4/raw/5f7c2b3abd51eea3b9b7270a9309843ba3db1f9e/install_docker.sh
+chmod +x ~/install_docker.sh
+sudo ~/install_docker.sh
+~~~
 
-## 2. Configuración de Docker Compose
+~~~bash
+sudo apt update
+sudo apt install -y git curl dnsutils apache2 certbot ca-certificates openssl
+git clone https://github.com/Nasvil-exp/Practica3.2.git
+cd Practica3.2
 
-Creé el proyecto `practica32` con sus propios contenedores, redes y volúmenes. Usé las cuatro imágenes que pide el enunciado. Validé el YAML con `docker compose config --quiet` y usé los listados de imágenes y redes para revisar el resultado. [Archivo docker-compose.yml](docker-compose.yml)
+imds=http://169.254.169.254/latest
+token=$(curl -fsS -X PUT "$imds/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+for field in instance-type placement/region; do
+  printf '%s: ' "$field"
+  curl -fsS -H "X-aws-ec2-metadata-token: $token" "$imds/meta-data/$field"
+  printf '\n'
+done
+ip=$(curl -fsS -H "X-aws-ec2-metadata-token: $token" "$imds/meta-data/public-ipv4")
+domain=wordpress32.${ip//./-}.nip.io
+sample=wordpress32.34-206-165-128.nip.io
+printf 'IP: %s\nDominio: %s\n' "$ip" "$domain"
+lsblk -dn -o NAME,SIZE
+docker --version
+docker compose version
+dig +short A "$domain"
+~~~
 
-| Servicio | Cómo lo configuré |
-| --- | --- |
-| `wordpress` | Usé `bitnami/wordpress:latest`. Puse `mysql` como servidor de base de datos y guardé la instalación en `wordpress_data`. El puerto 8080 del contenedor queda disponible en `127.0.0.1:18082` para las pruebas. |
-| `mysql` | Usé `mysql:8.4` y guardé la base de datos en `mysql_data`. El puerto 3306 está disponible dentro de Docker y no lo publiqué en la instancia. |
-| `phpmyadmin` | Usé `phpmyadmin/phpmyadmin:latest` y asigné `PMA_HOST=mysql` para que se conectara a la base de datos de la práctica. Publiqué su interfaz en `127.0.0.1:8082`. |
-| `https-portal` | Usé `steveltn/https-portal:1` y envié el tráfico del dominio a `http://wordpress:8080`. Publiqué sus puertos en `127.0.0.1:18083` y `127.0.0.1:18444` y guardé sus certificados en `https_portal_data`. |
+En `.env` rellené `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `WORDPRESS_PASSWORD` y `WORDPRESS_EMAIL`. El [Compose de mi entrega](docker-compose.yml) levanta WordPress de Bitnami, MySQL, phpMyAdmin y HTTPS-PORTAL.
 
-Seguí el esquema de redes del enunciado. Dejé MySQL solo en la red interna `backend-network` y HTTPS-PORTAL solo en `frontend-network`. Conecté WordPress y phpMyAdmin a ambas redes para que pudieran atender peticiones web y acceder a MySQL. Usé MySQL, que es la imagen indicada en la lista del enunciado, aunque en el dibujo aparezca MariaDB.
+~~~bash
+cp -n .env.example .env
+chmod 600 .env
+sed -i "s/^DOMAIN=.*/DOMAIN=$domain/" .env
+nano .env
+git check-ignore .env
+docker compose config --quiet
+docker compose config --images
+docker compose config --networks
+~~~
 
-Puse `restart: unless-stopped` en los cuatro servicios. Con `depends_on` hice que WordPress y phpMyAdmin esperasen a que el `healthcheck` de MySQL pudiera ejecutar `SELECT 1` por TCP. HTTPS-PORTAL se inicia después de WordPress. Guardé los datos de conexión y las credenciales en mi `.env` local y dejé una plantilla con las contraseñas vacías. [Plantilla .env.example](.env.example)
+## 2. Probar WordPress y phpMyAdmin por HTTP
 
-![Validación del Compose y listado de sus imágenes y redes](capturas/02-compose.png)
+Dejé vacío el nombre de WordPress durante el primer arranque para poder abrirlo por HTTP. Esperé a que MySQL estuviera `healthy` y a que WordPress acabara de instalarse.
 
-## 3. Primer arranque y comprobaciones por HTTP
-
-Primero arranqué MySQL, WordPress y phpMyAdmin. Dejé el nombre canónico de WordPress vacío durante la prueba para poder abrirlo por HTTP en el navegador.
-
-```bash
+~~~bash
 WORDPRESS_HOSTNAME= WORDPRESS_ENABLE_HTTPS=no docker compose up -d mysql wordpress phpmyadmin
 docker compose ps
-```
+curl -fsS -o /dev/null -w 'WordPress HTTP %{http_code}\n' http://127.0.0.1:18082/
+curl -fsS -o /dev/null -w 'phpMyAdmin HTTP %{http_code}\n' http://127.0.0.1:8082/
+~~~
 
-Abrí los dos servicios desde la instancia en `http://127.0.0.1:18082/` y `http://127.0.0.1:8082/`. Los dos devolvieron HTTP 200. Usé puertos locales para que phpMyAdmin quedara accesible por SSH sin abrir otro puerto público en AWS. Desde mi equipo puedo acceder mediante un túnel a la IP que obtuve en el primer paso.
+Para abrir `http://127.0.0.1:18082/` y `http://127.0.0.1:8082/` en el navegador de mi equipo, dejé el túnel SSH abierto en otra terminal.
 
-```bash
-ssh -N -L 18082:127.0.0.1:18082 -L 8082:127.0.0.1:8082 ubuntu@34.206.165.128
-```
+~~~bash
+ssh -i ~/.ssh/CLAVE.pem -N \
+  -L 18082:127.0.0.1:18082 -L 8082:127.0.0.1:8082 ubuntu@IP_PUBLICA
+~~~
 
-![Primer arranque y respuestas HTTP de WordPress y phpMyAdmin](capturas/03-acceso-http.png)
+![WordPress y phpMyAdmin respondiendo por HTTP](capturas/03-acceso-http.png)
 
-![WordPress en el navegador antes de activar HTTPS](capturas/03a-wordpress-http.png)
+## 3. Emitir el certificado de pruebas
 
-![Pantalla de acceso de phpMyAdmin](capturas/03b-phpmyadmin.png)
+Configuré el [host virtual de Apache](apache/) para que Let’s Encrypt pudiera leer los retos HTTP-01 desde Internet. Apache usa 80 y 443, mientras que HTTPS-PORTAL usa 18083 y 18444 en local. Los comandos adaptan el dominio de los archivos Apache a la IP de la instancia.
 
-## 4. Certificado de pruebas
-
-Apache ya atendía los puertos públicos 80 y 443 en esta instancia. Añadí un host virtual HTTP para mi nuevo dominio y compartí el directorio de retos HTTP-01 con HTTPS-PORTAL. De esta forma, Let’s Encrypt pudo acceder al reto por el puerto 80 mientras el contenedor usaba sus puertos locales. [Configuración de Apache](apache/)
-
-```bash
-domain=wordpress32.34-206-165-128.nip.io
-sudo install -d -m 0755 /var/www/wordpress32-acme/.well-known/acme-challenge
-sudo install -m 0644 "apache/$domain.conf" /etc/apache2/sites-available/
+~~~bash
+webroot=/var/www/wordpress32-acme
+sudo install -d -m 0755 "$webroot/.well-known/acme-challenge"
+sudo a2enmod ssl proxy proxy_http
+sed "s/${sample//./\\.}/$domain/g" "apache/$sample.conf" \
+  | sudo tee "/etc/apache2/sites-available/$domain.conf" >/dev/null
 sudo a2ensite "$domain.conf"
-sudo apache2ctl configtest
-sudo systemctl reload apache2
+sudo apache2ctl configtest && sudo systemctl reload apache2
 
 HTTPS_STAGE=staging docker compose up -d --no-deps https-portal
-docker compose logs https-portal
-```
+docker compose exec -T https-portal printenv STAGE
+docker compose logs --no-color --tail=50 https-portal
+openssl s_client -connect 127.0.0.1:18444 -servername "$domain" </dev/null 2>/dev/null \
+  | openssl x509 -noout -subject -issuer
+curl -k -I --resolve "$domain:18444:127.0.0.1" "https://$domain:18444/"
+~~~
 
-Comprobé con OpenSSL que el certificado se había emitido para el dominio y que el emisor era el de pruebas. Para esa comprobación local utilicé `curl -k` porque el certificado de `staging` no es de confianza pública.
+Esperé a ver el emisor `STAGING`. Usé `-k` para esa prueba local.
 
-![Emisión del certificado de pruebas y acceso a WordPress a través de HTTPS-PORTAL](capturas/04-staging.png)
+## 4. Pasar a producción
 
-## 5. Puesta en producción
+Pedí el certificado del contenedor en modo producción y el certificado público de Apache con Certbot. En una instancia nueva, Certbot pide un correo de contacto.
 
-Después pasé HTTPS-PORTAL a `production` y pedí con Certbot el certificado que usa Apache para el dominio público. HTTPS-PORTAL obtuvo su propio certificado para la conexión entre Apache y el contenedor. Antes de activar el host HTTPS de Apache, comprobé que el proxy respondía con un certificado de producción válido.
-
-```bash
+~~~bash
 HTTPS_STAGE=production docker compose up -d --no-deps https-portal
-sudo certbot certonly --webroot -w /var/www/wordpress32-acme -d "$domain"
-```
+docker compose logs --tail=30 https-portal
+docker compose exec -T https-portal printenv STAGE
+curl -I --resolve "$domain:18444:127.0.0.1" "https://$domain:18444/"
+sudo certbot certonly --webroot -w "$webroot" --cert-name "$domain" -d "$domain" --keep-until-expiring
+~~~
 
-Ajusté `WP_HOME` y `WP_SITEURL` porque WordPress ya había guardado la configuración de la prueba HTTP en su volumen. Así, los enlaces de la web y del panel apuntan al dominio nuevo por HTTPS.
+Como WordPress ya guardaba la configuración de la prueba HTTP en su volumen, reinicié el servicio con HTTPS y actualicé las dos URL en `wp-config.php` con WP-CLI.
 
-```bash
+~~~bash
 WORDPRESS_ENABLE_HTTPS=yes docker compose up -d --no-deps wordpress
 docker compose exec -T wordpress sh -ec '
   wp_path=/opt/bitnami/wordpress
@@ -94,31 +122,44 @@ docker compose exec -T wordpress sh -ec '
   wp --path="$wp_path" config set WP_HOME "$1"
   wp --path="$wp_path" config set WP_SITEURL "$1"
 ' sh "https://$domain"
-```
+~~~
 
-Por último, activé el host virtual HTTPS del nuevo WordPress. Apache verifica el certificado de HTTPS-PORTAL y el contenedor reenvía las peticiones a WordPress. Dejé la renovación del certificado público a cargo de Certbot e instalé un script que recarga Apache cuando se renueva el certificado de este dominio.
+Activé el host virtual HTTPS e instalé el script que recarga Apache cuando Certbot renueva el certificado público.
 
-```text
-Navegador → Apache :443 → HTTPS-PORTAL :18444 → WordPress :8080
-```
-
-```bash
-sudo install -m 0644 "apache/$domain-ssl.conf" /etc/apache2/sites-available/
+~~~bash
+sed "s/${sample//./\\.}/$domain/g" "apache/$sample-ssl.conf" \
+  | sudo tee "/etc/apache2/sites-available/$domain-ssl.conf" >/dev/null
 sudo a2ensite "$domain-ssl.conf"
-sudo apache2ctl configtest
-sudo systemctl reload apache2
-sudo install -m 0755 apache/recargar-tras-renovar.sh \
-  /etc/letsencrypt/renewal-hooks/deploy/reload-wordpress32-apache
-```
+sudo apache2ctl configtest && sudo systemctl reload apache2
 
-Comprobé que el dominio devolvía un `301` por HTTP y que la web y el panel de acceso cargaban por HTTPS. Volví a comprobar el WordPress de la 1.6 y el PrestaShop de la 3.1. Los tres sitios devolvieron un `200` por HTTPS.
+hook=/etc/letsencrypt/renewal-hooks/deploy/reload-wordpress32-apache
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sed "s/${sample//./\\.}/$domain/g" apache/recargar-tras-renovar.sh \
+  | sudo tee "$hook" >/dev/null
+sudo chmod 0755 "$hook"
+sudo systemctl enable --now certbot.timer
+~~~
 
-Probé también la renovación del certificado público con `sudo certbot renew --dry-run --cert-name "$domain"`. La simulación terminó correctamente.
+## 5. Comprobar el sitio
 
-![Servicios en producción, certificados TLS y comprobación de las tres prácticas](capturas/05-produccion.png)
+~~~bash
+docker compose ps
+curl -I "http://$domain/"
+curl -I "https://$domain/"
+curl -I "https://$domain/wp-login.php"
+openssl s_client -connect 127.0.0.1:18444 -servername "$domain" </dev/null 2>/dev/null \
+  | openssl x509 -noout -issuer -dates
+openssl s_client -connect "$domain:443" -servername "$domain" </dev/null 2>/dev/null \
+  | openssl x509 -noout -issuer -dates
+sudo certbot renew --dry-run --no-random-sleep-on-renew --cert-name "$domain"
+~~~
 
-## 6. Resultado en el navegador
+Vi un `301` por HTTP y un `200` por HTTPS. Abrí también `/wp-admin/` para comprobar el acceso al panel. Como compartía la instancia, comprobé las otras dos webs con los mismos dominios.
 
-Abrí el dominio público en el navegador y comprobé que cargaba el WordPress de la práctica por HTTPS. [Abrir WordPress](https://wordpress32.34-206-165-128.nip.io/)
+~~~bash
+curl -I "https://practica16.${ip//./-}.nip.io/"
+curl -I "https://prestashop.${ip//./-}.nip.io/"
+~~~
 
-![Portada del WordPress de la práctica 3.2 publicada por HTTPS](capturas/06-wordpress-https.png)
+![Comprobaciones de producción](capturas/05-produccion.png)
+![WordPress publicado por HTTPS](capturas/06-wordpress-https.png)
