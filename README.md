@@ -6,11 +6,15 @@ Monté WordPress y phpMyAdmin con Docker Compose. Probé los dos por HTTP y desp
 
 En AWS comprobé que el grupo de seguridad permitía SSH (22) desde mi IP y HTTP (80) y HTTPS (443) para la web.
 
-**En mi equipo ·** Cambio `CLAVE.pem` e `IP_PUBLICA` por mi clave y la IP de EC2.
+En **Visual Studio Code**, abro **Terminal → New Terminal**. Si aparece `PS>`, entro por SSH desde esa terminal integrada.
 
-~~~bash
-ssh -i ~/.ssh/CLAVE.pem ubuntu@IP_PUBLICA
+~~~powershell
+ssh Docker-Despliegue
 ~~~
+
+Si todavía no tengo el alias, abro PowerShell en la carpeta de la clave y uso `ssh -i .\vockey.pem ubuntu@IP_PUBLICA`. Sustituyo `IP_PUBLICA` por la IP de mi EC2. Si ya estoy en una ventana **SSH: Docker-Despliegue**, empiezo directamente con los bloques de Ubuntu.
+
+**A partir de aquí, todos los bloques Bash van en la terminal integrada de VS Code, dentro de Ubuntu.** Mantengo la misma sesión para conservar variables como `$ip` y `$domain`.
 
 <details>
 <summary>En EC2 · Instalar Docker y Compose si faltan</summary>
@@ -18,21 +22,30 @@ ssh -i ~/.ssh/CLAVE.pem ubuntu@IP_PUBLICA
 En mi instancia ya los tenía instalados. Si uso una instancia nueva, ejecuto este bloque y vuelvo a conectarme por SSH para aplicar el grupo `docker`.
 
 ~~~bash
+sudo apt update
+sudo apt install -y wget ca-certificates
 wget -O ~/install_docker.sh https://gist.githubusercontent.com/josejuansanchez/0c7f9f6e9b8ac8b3681ec75aadacbee4/raw/5f7c2b3abd51eea3b9b7270a9309843ba3db1f9e/install_docker.sh
 chmod +x ~/install_docker.sh
 sudo ~/install_docker.sh
 ~~~
 
+Después cierro esa sesión con `exit`, vuelvo a conectar desde VS Code y compruebo `docker compose version`.
+
 </details>
 
-**En EC2 ·** Instalo las herramientas y entro en el repositorio. Continúo en esta misma sesión SSH para conservar las variables de los siguientes pasos.
+**En EC2 ·** Instalo las herramientas y entro en el repositorio.
 
 ~~~bash
 sudo apt update
-sudo apt install -y git curl dnsutils apache2 certbot ca-certificates openssl
-git clone https://github.com/Nasvil-exp/Practica3.2.git
-cd Practica3.2
+sudo apt install -y git curl dnsutils apache2 certbot ca-certificates openssl nano
+if [ ! -d "$HOME/Practica3.2/.git" ]; then
+  git clone https://github.com/Nasvil-exp/Practica3.2.git "$HOME/Practica3.2"
+fi
+cd "$HOME/Practica3.2"
+pwd
 ~~~
+
+![Conexión a EC2 y versiones de Docker y Compose](capturas/01-ec2-docker.png)
 
 ## 2. Obtener el dominio y configurar Compose
 
@@ -62,7 +75,7 @@ dig +short A "$domain"
 **Credenciales ·** En `nano` relleno `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `WORDPRESS_PASSWORD` y `WORDPRESS_EMAIL`. Guardo con `Ctrl+O`, `Enter` y `Ctrl+X`.
 
 ~~~bash
-cp -n .env.example .env
+test -f .env || cp .env.example .env
 chmod 600 .env
 sed -i "s/^DOMAIN=.*/DOMAIN=$domain/" .env
 nano .env
@@ -78,6 +91,8 @@ docker compose config --quiet
 docker compose config --images
 docker compose config --networks
 ~~~
+
+![Configuración, imágenes y redes de Compose](capturas/02-compose.png)
 
 ## 3. Probar WordPress y phpMyAdmin por HTTP
 
@@ -98,16 +113,17 @@ curl -fsS -o /dev/null -w 'phpMyAdmin HTTP %{http_code}\n' http://127.0.0.1:8082
 <details>
 <summary>En mi equipo · Abrir WordPress y phpMyAdmin en el navegador</summary>
 
-Abro otra terminal en mi equipo y dejo este túnel activo. Luego entro en `http://127.0.0.1:18082/` para WordPress y `http://127.0.0.1:8082/` para phpMyAdmin. Para el siguiente paso vuelvo a la sesión SSH de EC2.
+Abro otra **terminal integrada local de VS Code** con PowerShell y dejo el túnel abierto. En el navegador entro en `http://127.0.0.1:18082/` para WordPress y `http://127.0.0.1:8082/` para phpMyAdmin. Después vuelvo a la terminal Ubuntu de la práctica.
 
-~~~bash
-ssh -i ~/.ssh/CLAVE.pem -N \
-  -L 18082:127.0.0.1:18082 -L 8082:127.0.0.1:8082 ubuntu@IP_PUBLICA
+~~~powershell
+ssh -N -L 18082:127.0.0.1:18082 -L 8082:127.0.0.1:8082 Docker-Despliegue
 ~~~
 
 </details>
 
 ![WordPress y phpMyAdmin respondiendo por HTTP](capturas/03-acceso-http.png)
+![Portada de WordPress desde el túnel SSH](capturas/03a-wordpress-http.png)
+![phpMyAdmin desde el túnel SSH](capturas/03b-phpmyadmin.png)
 
 ## 4. Preparar Apache y probar HTTPS-PORTAL
 
@@ -138,6 +154,8 @@ openssl s_client -connect 127.0.0.1:18444 -servername "$domain" </dev/null 2>/de
   | openssl x509 -noout -subject -issuer
 curl -k -I --resolve "$domain:18444:127.0.0.1" "https://$domain:18444/"
 ~~~
+
+![Registro de la emisión en staging consultado desde la terminal](capturas/04-staging.png)
 
 ## 5. Activar HTTPS de producción
 
@@ -179,6 +197,8 @@ sed "s/${sample//./\\.}/$domain/g" "apache/$sample-ssl.conf" \
 sudo a2ensite "$domain-ssl.conf"
 sudo apache2ctl configtest && sudo systemctl reload apache2
 ~~~
+
+![Configuración de Compose, resolución DNS y sitios de Apache en la terminal integrada de VS Code](capturas/dominio-y-apache-32.png)
 
 ## 6. Comprobar WordPress y la renovación
 
